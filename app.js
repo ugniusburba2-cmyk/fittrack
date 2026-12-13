@@ -28,7 +28,7 @@
    ========================================================= */
 
 const STORE_KEY = 'fittrack_v1';
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '2.0.0';
 
 const MEALS = [
   { id: 'breakfast', name: 'Breakfast' },
@@ -91,7 +91,8 @@ function defaultData() {
         me: emptyProfile('Me'),
         gf: emptyProfile('Girlfriend')
       }
-    }
+    },
+    health: defaultHealth()      // sleep, watch data, habits, journal (see health-core.js)
   };
 }
 
@@ -104,7 +105,10 @@ let DB = null;
 
 // Screen state that is NOT saved (which tab, which date, etc.)
 const UI = {
-  tab: 'diary',
+  tab: 'today',
+  healthTab: 'sleep',      // Health screen: 'sleep' | 'insights' | 'data'
+  insProfile: 'me',        // Insights: whose lifts
+  insRange: 'rolling',     // Insights: 'rolling' (last 7 days) | 'week' (Mon-Sun)
   date: null,              // diary date 'YYYY-MM-DD'
   foodsTab: 'foods',       // 'foods' or 'recipes'
   foodsFilter: '',
@@ -289,6 +293,7 @@ function withDefaults(data) {
     out.workout.profiles[p] = prof;
   });
   if (!out.settings.profile || !out.workout.profiles[out.settings.profile]) out.settings.profile = 'me';
+  out.health = healthDefaults(out.health);
   return out;
 }
 
@@ -2841,7 +2846,7 @@ function renderBody() {
   const change = latest && first && shown.length > 1 ? latest.kg - first.kg : null;
 
   $('#screen').innerHTML =
-    '<div class="topbar"><h1>Body weight</h1></div>' +
+    '<div class="topbar"><h1>Body weight</h1><button type="button" class="btn sm" data-act="to-health">Health</button></div>' +
     '<section class="card"><div class="row between">' +
       '<div><div class="muted small">Latest</div><div class="num" style="font-size:32px;font-weight:800">' + (latest ? fmtNum(latest.kg) + ' <span class="muted" style="font-size:16px">kg</span>' : '–') + '</div>' +
         '<div class="muted small">' + (latest ? esc(shortDate(latest.date, true)) : 'No entries yet') + '</div></div>' +
@@ -2867,6 +2872,7 @@ function renderBody() {
   screen.onclick = (e) => {
     const a = e.target.closest('[data-act]');
     if (!a) return;
+    if (a.dataset.act === 'to-health') { UI.healthTab = 'insights'; go('health'); return; }
     if (a.dataset.act === 'range') { UI.bodyRange = Number(a.dataset.r); renderBody(); }
     if (a.dataset.act === 'add') {
       const date = $('[data-date]', screen).value || todayStr();
@@ -2941,6 +2947,10 @@ function renderSettings() {
       '<button type="button" data-act="theme" data-t="light"' + (DB.settings.theme === 'light' ? ' class="on"' : '') + '>Light</button>' +
     '</div>' +
 
+    '<div class="section-title">Import</div>' +
+    '<section class="card"><p class="small muted">Load your older workouts, meals and weight from a spreadsheet, or bring in sleep, steps and heart rate from your watch.</p>' +
+      '<button type="button" class="btn primary block mt12" data-act="open-import">Import past data and watch data</button></section>' +
+
     '<div class="section-title">Backup</div>' +
     '<section class="card">' +
       '<p class="small muted" style="margin-bottom:12px">All data lives only on this phone (' + usedKb + ' KB). Export a backup regularly – if you clear browser data or delete the app, it is gone.</p>' +
@@ -2997,6 +3007,7 @@ function renderSettings() {
     }
     if (act === 'test-key') testApiKey();
     if (act === 'theme') { DB.settings.theme = a.dataset.t; saveData(); applyTheme(); renderSettings(); }
+    if (act === 'open-import') { UI.healthTab = 'data'; go('health'); }
     if (act === 'export') exportBackup(false);
     if (act === 'share') exportBackup(true);
     if (act === 'reset') resetAll();
@@ -3072,13 +3083,13 @@ async function importBackup(file) {
 }
 
 async function resetAll() {
-  if (!(await confirmDialog('Delete ALL food, workout and weight data on this phone? Export a backup first if you might want it back.', 'Continue', true))) return;
+  if (!(await confirmDialog('Delete ALL food, workout, weight, sleep and watch data on this phone? Export a backup first if you might want it back.', 'Continue', true))) return;
   if (!(await confirmDialog('This cannot be undone. Delete everything now?', 'Delete everything', true))) return;
   DB = defaultData();
   saveData();
   applyTheme();
   UI.date = todayStr();
-  go('diary');
+  go('today');
   toast('All data deleted');
 }
 
@@ -3088,7 +3099,8 @@ async function resetAll() {
 
 function go(tab) {
   UI.tab = tab;
-  $$('.nav-btn').forEach((b) => b.classList.toggle('on', b.dataset.nav === tab));
+  const navTab = tab === 'body' ? 'health' : tab;     // body weight is reached from the Health tab
+  $$('.nav-btn').forEach((b) => b.classList.toggle('on', b.dataset.nav === navTab));
   window.scrollTo(0, 0);
   render();
 }
@@ -3096,7 +3108,9 @@ function go(tab) {
 function render() {
   const screen = $('#screen');
   screen.onclick = screen.oninput = screen.onchange = null;
-  if (UI.tab === 'diary') renderDiary();
+  if (UI.tab === 'today') renderToday();
+  else if (UI.tab === 'health') renderHealth();
+  else if (UI.tab === 'diary') renderDiary();
   else if (UI.tab === 'foods') renderFoods();
   else if (UI.tab === 'workout') renderWorkout();
   else if (UI.tab === 'body') renderBody();
@@ -3109,7 +3123,7 @@ function rerender() { render(); }
 function applyTheme() {
   document.documentElement.dataset.theme = DB.settings.theme === 'light' ? 'light' : 'dark';
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', DB.settings.theme === 'light' ? '#F3F5F6' : '#0D1013');
+  if (meta) meta.setAttribute('content', DB.settings.theme === 'light' ? '#F2F3FA' : '#090A12');
 }
 
 let swReg = null;
@@ -3151,7 +3165,7 @@ function init() {
   $$('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.nav)));
 
   // Reopen a running workout if the app was closed during one
-  const startTab = prof().active ? 'workout' : 'diary';
+  const startTab = prof().active ? 'workout' : 'today';
   go(startTab);
 
   // When you come back to the app on a new day, jump to the new "today"
@@ -3162,6 +3176,7 @@ function init() {
       if (UI.date === lastToday) UI.date = now;
       lastToday = now;
       if (UI.tab === 'diary' && !sheetStack.length) renderDiary();
+      if (UI.tab === 'today' && !sheetStack.length) renderToday();
     }
     if (REST.interval) tickRest();
     if (UI.tab === 'workout' && prof().active) requestWakeLock();
