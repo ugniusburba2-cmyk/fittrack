@@ -1,53 +1,29 @@
 /* =========================================================
-   FitTrack health – core (data, scores, helpers)
+   FitTrack helpers (lib.js)
+   Loaded BEFORE app.js. Declarations only; helpers from app.js
+   (DB, addDays, clamp ...) are used later, when these are called.
 
-   Loaded BEFORE app.js. This file only declares things; it uses
-   helpers from app.js (DB, addDays, clamp ...) later, when called.
-
-   All scores are simple ESTIMATES made by FitTrack's own formulas
-   from the numbers you log or import. They are not medical advice
-   and are not the same as the scores of any watch or other app.
-
-   Stored in DB.health:
-     sleepTarget – wanted sleep in minutes (default 480)
-     sleep       – { 'YYYY-MM-DD' (wake-up day): { total, deep, rem, light, awake, start, end, source } }
-     daily       – { 'YYYY-MM-DD': { steps, rhr, hrv, spo2, stress, activeKcal, source } }
-     ext         – watch workouts: [{ id, date, type, minutes, kcal, avgHr, maxHr, source, key }]
-     habits      – { defs: [{ id, name }], log: { 'YYYY-MM-DD': [habitId] } }
-     journal     – { 'YYYY-MM-DD': 'text' }
-     muscleMap   – { [exercise key]: muscle id }   (your own corrections)
+   DB.extras-style data lives in DB.health:
+     habits    – { defs: [{ id, name }], log: { 'YYYY-MM-DD': [habitId] } }
+     journal   – { 'YYYY-MM-DD': 'text' }
+     muscleMap – { [exercise key]: muscle id }   (your own corrections)
    ========================================================= */
 
 function defaultHealth() {
-  return { sleepTarget: 480, sleep: {}, daily: {}, ext: [], habits: { defs: [], log: {} }, journal: {}, muscleMap: {} };
+  return { habits: { defs: [], log: {} }, journal: {}, muscleMap: {} };
 }
 
-// Fill in anything missing (new install, old backup, half-valid file)
+// Fill in anything missing (new install, old backup, half-valid file). Unknown keys are dropped.
 function healthDefaults(h) {
-  const out = Object.assign(defaultHealth(), h && typeof h === 'object' ? h : {});
-  ['sleep', 'daily', 'journal', 'muscleMap'].forEach((k) => {
-    if (!out[k] || typeof out[k] !== 'object' || Array.isArray(out[k])) out[k] = {};
-  });
-  out.ext = Array.isArray(out.ext) ? out.ext : [];
-  out.habits = out.habits && typeof out.habits === 'object' ? out.habits : {};
-  out.habits.defs = Array.isArray(out.habits.defs) ? out.habits.defs : [];
-  out.habits.log = out.habits.log && typeof out.habits.log === 'object' ? out.habits.log : {};
-  out.sleepTarget = Number(out.sleepTarget) > 0 ? Number(out.sleepTarget) : 480;
+  const src = h && typeof h === 'object' ? h : {};
+  const out = defaultHealth();
+  if (src.habits && typeof src.habits === 'object') {
+    if (Array.isArray(src.habits.defs)) out.habits.defs = src.habits.defs;
+    if (src.habits.log && typeof src.habits.log === 'object') out.habits.log = src.habits.log;
+  }
+  if (src.journal && typeof src.journal === 'object' && !Array.isArray(src.journal)) out.journal = src.journal;
+  if (src.muscleMap && typeof src.muscleMap === 'object' && !Array.isArray(src.muscleMap)) out.muscleMap = src.muscleMap;
   return out;
-}
-
-/* ---------- Small maths ---------- */
-
-function hMedian(arr) {
-  const a = arr.filter((x) => typeof x === 'number' && isFinite(x)).sort((x, y) => x - y);
-  if (!a.length) return null;
-  const m = Math.floor(a.length / 2);
-  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
-}
-
-function hAvg(arr) {
-  const a = arr.filter((x) => typeof x === 'number' && isFinite(x));
-  return a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
 }
 
 // Dates ending at `end` (inclusive), oldest first
@@ -63,117 +39,13 @@ function weekStart(dateStr) {            // Monday of that week
   return addDays(dateStr, -((d.getDay() + 6) % 7));
 }
 
-function fmtDur(min) {                   // 452 -> "7h 32m"
-  if (min == null || !isFinite(min)) return '–';
-  const m = Math.round(min);
-  return Math.floor(m / 60) + 'h ' + pad(m % 60) + 'm';
-}
-
-function fmtClockTime(iso) {             // ISO string -> "23:15"
-  if (!iso) return '–';
-  const d = new Date(iso);
-  return isNaN(d) ? '–' : pad(d.getHours()) + ':' + pad(d.getMinutes());
-}
-
-function ensureDaily(date) {
-  if (!DB.health.daily[date]) DB.health.daily[date] = {};
-  return DB.health.daily[date];
-}
-
-/* ---------- Sleep score (0-100) ----------
-   55 % how close you got to your sleep target
-   25 % share of deep + REM sleep (40 % or more counts as full marks)
-   20 % sleep efficiency (time asleep versus awake in bed)           */
-function sleepScore(n) {
-  if (!n || !(n.total > 0)) return null;
-  const target = DB.health.sleepTarget || 480;
-  const dur = 100 * Math.min(n.total / target, 1);
-  const awake = n.awake || 0;
-  const eff = n.total / (n.total + awake);
-  const effScore = clamp((eff - 0.75) / 0.2, 0, 1) * 100;
-  const restorative = (n.deep || 0) + (n.rem || 0);
-  let score;
-  if (restorative > 0) {
-    const stage = clamp(restorative / n.total / 0.4, 0, 1) * 100;
-    score = 0.55 * dur + 0.25 * stage + 0.2 * effScore;
-  } else {
-    score = 0.8 * dur + 0.2 * effScore;
-  }
-  return Math.round(clamp(score, 0, 100));
-}
-
-// Typical value of a daily number over the previous `days` days (needs at least 3 values)
-function hBaseline(field, date, days) {
-  const vals = [];
-  for (let i = 1; i <= days; i++) {
-    const d = DB.health.daily[addDays(date, -i)];
-    if (d && d[field] > 0) vals.push(d[field]);
-  }
-  return vals.length >= 3 ? hMedian(vals) : null;
-}
-
-/* ---------- Strain (0-100) ----------
-   Points from lifting (5 per set), watch workouts (minutes x intensity)
-   and steps, squeezed onto 0-100 so that very big days level off.    */
+// Number of finished lifting sets by the first profile on a day
 function liftSetsOn(date) {
-  const p = DB.workout.profiles.me;
   let n = 0;
-  (p.sessions || []).forEach((s) => {
+  (DB.workout.profiles.me.sessions || []).forEach((s) => {
     if (s.date === date) (s.exercises || []).forEach((e) => { n += (e.sets || []).length; });
   });
   return n;
-}
-
-function strainPoints(date) {
-  const h = DB.health;
-  const d = h.daily[date];
-  const sets = liftSetsOn(date);
-  const ext = h.ext.filter((w) => w.date === date);
-  if (!sets && !ext.length && !(d && d.steps > 0) && !h.sleep[date]) return null;
-  let pts = sets * 5;
-  ext.forEach((w) => {
-    const f = w.avgHr ? clamp((w.avgHr - 90) / 80, 0.2, 1.3) : 0.6;
-    pts += (w.minutes || 0) * f * 0.8;
-  });
-  if (d && d.steps > 0) pts += (d.steps / 1000) * 1.5;
-  return pts;
-}
-
-function strainScore(date) {
-  const pts = strainPoints(date);
-  if (pts == null) return null;
-  return Math.round(100 * (1 - Math.exp(-pts / 140)));
-}
-
-/* ---------- Recovery (0-100) ----------
-   45 % last night's sleep score
-   25 % resting heart rate versus your 14-day normal (lower is fine)
-   30 % heart-rate variability versus your 14-day normal (higher is better)
-   minus up to 12 points after a very hard day before.
-   Missing parts are left out and the rest is scaled up.            */
-function recoveryScore(date) {
-  const h = DB.health;
-  const d = h.daily[date] || {};
-  const parts = [];
-  const ss = sleepScore(h.sleep[date]);
-  if (ss != null) parts.push({ w: 0.45, v: ss });
-  const rb = hBaseline('rhr', date, 14);
-  if (d.rhr > 0 && rb) parts.push({ w: 0.25, v: clamp(100 - 9 * Math.max(0, d.rhr - rb), 0, 100) });
-  const hb = hBaseline('hrv', date, 14);
-  if (d.hrv > 0 && hb) parts.push({ w: 0.3, v: clamp((d.hrv / hb - 0.7) / 0.3 * 100, 0, 100) });
-  if (!parts.length) return null;
-  const wsum = parts.reduce((s, p) => s + p.w, 0);
-  let score = parts.reduce((s, p) => s + p.w * p.v, 0) / wsum;
-  const prev = strainScore(addDays(date, -1));
-  if (prev != null) score -= 12 * prev / 100;
-  return Math.round(clamp(score, 0, 100));
-}
-
-function recoveryAdvice(r) {
-  if (r == null) return { id: 'none', label: 'No data', text: 'Log last night\'s sleep or import your watch data to get a recovery score.' };
-  if (r >= 67) return { id: 'green', label: 'Recovered', text: 'Good day to push. Go for the top of your rep range and add weight where you hit the ceiling.' };
-  if (r >= 34) return { id: 'yellow', label: 'Moderate', text: 'Train as planned. Stop sets 1–2 reps before failure and do not add extra sets today.' };
-  return { id: 'red', label: 'Low', text: 'Recovery is low. Keep today light or take a rest day, and get to bed early.' };
 }
 
 /* ---------- Muscle groups (for weekly set counts) ---------- */

@@ -9,7 +9,7 @@
    so phones download the new version.
    ========================================================= */
 
-const CACHE_VERSION = 'fittrack-v4';
+const CACHE_VERSION = 'fittrack-v5';
 const LIB_CACHE = 'fittrack-libs-v1';
 
 // The "app shell": every file the app needs to start
@@ -19,9 +19,9 @@ const APP_SHELL = [
   './styles.css',
   './app.js',
   './foods-db.js',
-  './health-core.js',
-  './health-views.js',
-  './health-import.js',
+  './lib.js',
+  './today.js',
+  './import.js',
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-192.png',

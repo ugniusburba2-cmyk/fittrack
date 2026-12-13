@@ -28,7 +28,7 @@
    ========================================================= */
 
 const STORE_KEY = 'fittrack_v1';
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 
 const MEALS = [
   { id: 'breakfast', name: 'Breakfast' },
@@ -106,9 +106,9 @@ let DB = null;
 // Screen state that is NOT saved (which tab, which date, etc.)
 const UI = {
   tab: 'today',
-  healthTab: 'sleep',      // Health screen: 'sleep' | 'insights' | 'data'
-  insProfile: 'me',        // Insights: whose lifts
-  insRange: 'rolling',     // Insights: 'rolling' (last 7 days) | 'week' (Mon-Sun)
+  fresh: true,             // true right after switching tab: lets the calorie ring animate once
+  insProfile: 'me',        // Weekly stats: whose lifts
+  insRange: 'rolling',     // Weekly stats: 'rolling' (last 7 days) | 'week' (Mon-Sun)
   date: null,              // diary date 'YYYY-MM-DD'
   foodsTab: 'foods',       // 'foods' or 'recipes'
   foodsFilter: '',
@@ -265,6 +265,7 @@ const ICON = {
   down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
   eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   chart: '<svg viewBox="0 0 24 24"><path d="M4 19l5-6 4 3 7-9"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>',
   book: '<svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4z"/><path d="M5 17a3 3 0 0 1 3-3h11"/></svg>',
   pot: '<svg viewBox="0 0 24 24"><path d="M4 10h16v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-6zM2 10h20M9 6V4M15 6V4M12 6V3"/></svg>',
   drop: '<svg viewBox="0 0 24 24"><path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/></svg>',
@@ -627,28 +628,8 @@ function photoPickerHtml() {
 function renderDiary() {
   const date = UI.date;
   const day = getDay(date);
-  const goals = DB.settings.goals;
-  const t = dayTotals(day);
   const isToday = date === todayStr();
-
-  // Calorie ring
-  const remaining = goals.kcal - t.kcal;
-  const over = remaining < 0;
-  const C = 2 * Math.PI * 56;
-  const pct = goals.kcal > 0 ? clamp(t.kcal / goals.kcal, 0, 1) : 0;
-
-  const macroBar = (key, label) => {
-    const eaten = t[key], goal = goals[key];
-    const p = goal > 0 ? clamp(eaten / goal * 100, 0, 100) : 0;
-    const isOver = goal > 0 && eaten > goal * 1.05;
-    return '<div class="macro"><div class="macro-head"><span><i class="dot ' + key + '"></i>' + label + '</span>' +
-      '<span><b class="num">' + fmtG(eaten) + '</b><span class="muted num"> / ' + fmtG(goal) + ' g</span></span></div>' +
-      '<div class="bar ' + key + (isOver ? ' over' : '') + '"><i style="width:' + p + '%"></i></div></div>';
-  };
-
-  const waterGoal = goals.water || 0;
-  const water = day.water || 0;
-  const waterPct = waterGoal > 0 ? clamp(water / waterGoal * 100, 0, 100) : 0;
+  const fresh = UI.fresh; UI.fresh = false;
 
   const mealsHtml = MEALS.map((m) => {
     const list = day[m.id] || [];
@@ -658,66 +639,35 @@ function renderDiary() {
           const n = entryNutrients(e);
           return '<button type="button" class="entry" data-act="edit-entry" data-meal="' + m.id + '" data-id="' + esc(e.id) + '">' +
             '<div class="grow"><div class="name ellipsis">' + esc(e.name) + '</div>' +
-            '<div class="sub ellipsis">' + esc(amountLabel(e)) + ' · ' + macroLine(n) + '</div></div>' +
+            '<div class="sub ellipsis">' + esc(amountLabel(e)) + ', ' + macroLine(n) + '</div></div>' +
             '<div class="kcal num">' + fmtKcal(n.kcal) + '<small>kcal</small></div></button>';
         }).join('')
-      : '<div class="empty">Nothing logged yet</div>';
-    return '<section class="card meal">' +
-      '<div class="meal-head"><div><h3>' + m.name + '</h3>' +
-      '<div class="kc num">' + (list.length ? fmtKcal(mt.kcal) + ' kcal · ' + macroLine(mt) : '0 kcal') + '</div></div>' +
-      '<button type="button" class="add-btn" data-act="add-food" data-meal="' + m.id + '">+ Add</button></div>' +
+      : '<button type="button" class="empty" data-act="add-food" data-meal="' + m.id + '">Add food to ' + m.name.toLowerCase() + '</button>';
+    return '<section class="meal m-' + m.id + '">' +
+      '<div class="meal-head"><span class="m-ico m-' + m.id + '">' + MEAL_ICON[m.id] + '</span>' +
+      '<div class="grow"><h3>' + m.name + '</h3>' +
+      '<div class="kc num">' + (list.length ? fmtKcal(mt.kcal) + ' kcal, ' + macroLine(mt) : 'Nothing yet') + '</div></div>' +
+      '<button type="button" class="add-btn" data-act="add-food" data-meal="' + m.id + '" aria-label="Add to ' + m.name + '">' + ICON.plus + '</button></div>' +
       rows + '</section>';
   }).join('');
 
   const screen = $('#screen');
   screen.innerHTML =
-    '<div class="topbar"><h1>Diary</h1>' +
-      (isToday ? '' : '<button type="button" class="btn sm" data-act="today">Today</button>') + '</div>' +
-
-    '<div class="date-bar">' +
-      '<button type="button" class="icon-btn" data-act="prev-day" aria-label="Previous day">' + ICON.left + '</button>' +
-      '<label class="date-label">' + esc(dayLabel(date)) +
-        '<input type="date" value="' + date + '" data-act="pick-date" aria-label="Pick a date"></label>' +
-      '<button type="button" class="icon-btn" data-act="next-day" aria-label="Next day">' + ICON.right + '</button>' +
-    '</div>' +
-
-    '<section class="card mt12">' +
-      '<div class="summary">' +
-        '<div class="ring' + (over ? ' over' : '') + '">' +
-          '<svg viewBox="0 0 132 132"><circle class="track" cx="66" cy="66" r="56"/>' +
-          '<circle class="fill" cx="66" cy="66" r="56" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + (C * (1 - pct)).toFixed(1) + '"/></svg>' +
-          '<div class="ring-text"><b>' + fmtKcal(Math.abs(remaining)) + '</b><small>' + (over ? 'kcal over' : 'kcal left') + '</small></div>' +
-        '</div>' +
-        '<div>' + macroBar('protein', 'Protein') + macroBar('carbs', 'Carbs') + macroBar('fat', 'Fat') + '</div>' +
-      '</div>' +
-      '<div class="kcal-line">' +
-        '<div>Goal<b class="num">' + fmtKcal(goals.kcal) + '</b></div>' +
-        '<div class="center">Eaten<b class="num">' + fmtKcal(t.kcal) + '</b></div>' +
-        '<div style="text-align:right">Fiber · Sugar<b class="num">' + fmtG(t.fiber) + ' · ' + fmtG(t.sugar) + ' g</b></div>' +
-      '</div>' +
-    '</section>' +
-
-    '<section class="card">' +
-      '<div class="row between"><div><div class="muted small">Water</div>' +
-        '<div class="water-amount num">' + water + ' <span class="muted small">/ ' + waterGoal + ' ml</span></div></div>' +
-        '<div style="color:var(--water);width:28px;height:28px">' + ICON.drop.replace('<svg ', '<svg style="width:28px;height:28px;stroke:currentColor;fill:none;stroke-width:2" ') + '</div></div>' +
-      '<div class="bar water mt8"><i style="width:' + waterPct + '%"></i></div>' +
-      '<div class="water-btns">' +
-        '<button type="button" class="btn sm" data-act="water" data-ml="250">+250 ml</button>' +
-        '<button type="button" class="btn sm" data-act="water" data-ml="500">+500 ml</button>' +
-        '<button type="button" class="btn sm" data-act="water-custom">Custom</button>' +
-        '<button type="button" class="btn sm" data-act="water" data-ml="-250" aria-label="Remove 250 ml">−</button>' +
-      '</div>' +
-    '</section>' +
-
-    mealsHtml;
+    '<div class="topbar"><div><h1>Diary</h1><div class="muted sub-date">' + esc(dayLabel(date)) + '</div></div>' +
+      (isToday ? '' : '<button type="button" class="btn sm" data-act="today">Today</button>') +
+      '<label class="icon-btn cal" aria-label="Pick a date">' + ICON.calendar + '<input type="date" value="' + date + '" data-act="pick-date"></label></div>' +
+    weekStrip(date) +
+    nutritionHero(date, fresh) +
+    waterCard(date) +
+    '<div class="meals">' + mealsHtml + '</div>';
 
   screen.onclick = (e) => {
     const a = e.target.closest('[data-act]');
     if (!a) return;
     const act = a.dataset.act;
-    if (act === 'prev-day') { UI.date = addDays(UI.date, -1); renderDiary(); }
-    if (act === 'next-day') { UI.date = addDays(UI.date, 1); renderDiary(); }
+    if (act === 'prev-week') { UI.date = addDays(UI.date, -7); renderDiary(); }
+    if (act === 'next-week') { UI.date = addDays(UI.date, 7); renderDiary(); }
+    if (act === 'pick-day') { UI.date = a.dataset.date; renderDiary(); }
     if (act === 'today') { UI.date = todayStr(); renderDiary(); }
     if (act === 'add-food') openAddFood({ mode: 'meal', meal: a.dataset.meal, date: UI.date });
     if (act === 'edit-entry') {
@@ -735,18 +685,18 @@ function renderDiary() {
   };
 }
 
-function addWater(ml) {
-  const date = UI.date;
+function addWater(ml, dateArg) {
+  const date = dateArg || UI.date;
   const day = ensureDay(date);
   const before = day.water || 0;
   day.water = Math.max(0, Math.round(before + ml));
   tidyDay(date);
   saveData();
-  renderDiary();
+  rerender();
   if (ml > 0) {
     toast('+' + Math.round(ml) + ' ml water', {
       action: 'Undo',
-      onAction: () => { ensureDay(date).water = before; tidyDay(date); saveData(); renderDiary(); }
+      onAction: () => { ensureDay(date).water = before; tidyDay(date); saveData(); rerender(); }
     });
   }
 }
@@ -2244,7 +2194,7 @@ function renderWorkout() {
   }).join('');
 
   $('#screen').innerHTML =
-    '<div class="topbar"><h1>Workout</h1></div>' +
+    '<div class="topbar"><h1>Workout</h1><button type="button" class="btn sm" data-act="stats">Weekly stats</button></div>' +
     profileSegHtml() +
     '<div class="row between"><div class="section-title" style="margin-top:4px">Workout days</div>' +
       '<button type="button" class="btn xs" data-act="new-tpl">' + ICON.plus + ' New day</button></div>' +
@@ -2265,6 +2215,7 @@ function renderWorkout() {
     if (act === 'ex-history') openExerciseHistory(a.dataset.name);
     if (act === 'session') openSessionDetail(a.dataset.id);
     if (act === 'examples') addExampleTemplates();
+    if (act === 'stats') openStats();
   };
 }
 
@@ -2846,7 +2797,7 @@ function renderBody() {
   const change = latest && first && shown.length > 1 ? latest.kg - first.kg : null;
 
   $('#screen').innerHTML =
-    '<div class="topbar"><h1>Body weight</h1><button type="button" class="btn sm" data-act="to-health">Health</button></div>' +
+    '<div class="topbar"><h1>Body weight</h1></div>' +
     '<section class="card"><div class="row between">' +
       '<div><div class="muted small">Latest</div><div class="num" style="font-size:32px;font-weight:800">' + (latest ? fmtNum(latest.kg) + ' <span class="muted" style="font-size:16px">kg</span>' : '–') + '</div>' +
         '<div class="muted small">' + (latest ? esc(shortDate(latest.date, true)) : 'No entries yet') + '</div></div>' +
@@ -2872,7 +2823,6 @@ function renderBody() {
   screen.onclick = (e) => {
     const a = e.target.closest('[data-act]');
     if (!a) return;
-    if (a.dataset.act === 'to-health') { UI.healthTab = 'insights'; go('health'); return; }
     if (a.dataset.act === 'range') { UI.bodyRange = Number(a.dataset.r); renderBody(); }
     if (a.dataset.act === 'add') {
       const date = $('[data-date]', screen).value || todayStr();
@@ -2948,8 +2898,8 @@ function renderSettings() {
     '</div>' +
 
     '<div class="section-title">Import</div>' +
-    '<section class="card"><p class="small muted">Load your older workouts, meals and weight from a spreadsheet, or bring in sleep, steps and heart rate from your watch.</p>' +
-      '<button type="button" class="btn primary block mt12" data-act="open-import">Import past data and watch data</button></section>' +
+    '<section class="card"><p class="small muted">Load your older workouts, meals and weight from a spreadsheet saved as CSV.</p>' +
+      '<button type="button" class="btn primary block mt12" data-act="open-import">Import past records</button></section>' +
 
     '<div class="section-title">Backup</div>' +
     '<section class="card">' +
@@ -3007,7 +2957,7 @@ function renderSettings() {
     }
     if (act === 'test-key') testApiKey();
     if (act === 'theme') { DB.settings.theme = a.dataset.t; saveData(); applyTheme(); renderSettings(); }
-    if (act === 'open-import') { UI.healthTab = 'data'; go('health'); }
+    if (act === 'open-import') openImportSheet();
     if (act === 'export') exportBackup(false);
     if (act === 'share') exportBackup(true);
     if (act === 'reset') resetAll();
@@ -3083,7 +3033,7 @@ async function importBackup(file) {
 }
 
 async function resetAll() {
-  if (!(await confirmDialog('Delete ALL food, workout, weight, sleep and watch data on this phone? Export a backup first if you might want it back.', 'Continue', true))) return;
+  if (!(await confirmDialog('Delete ALL food, workout and weight data on this phone? Export a backup first if you might want it back.', 'Continue', true))) return;
   if (!(await confirmDialog('This cannot be undone. Delete everything now?', 'Delete everything', true))) return;
   DB = defaultData();
   saveData();
@@ -3099,8 +3049,8 @@ async function resetAll() {
 
 function go(tab) {
   UI.tab = tab;
-  const navTab = tab === 'body' ? 'health' : tab;     // body weight is reached from the Health tab
-  $$('.nav-btn').forEach((b) => b.classList.toggle('on', b.dataset.nav === navTab));
+  UI.fresh = true;
+  $$('.nav-btn').forEach((b) => b.classList.toggle('on', b.dataset.nav === tab));
   window.scrollTo(0, 0);
   render();
 }
@@ -3109,7 +3059,6 @@ function render() {
   const screen = $('#screen');
   screen.onclick = screen.oninput = screen.onchange = null;
   if (UI.tab === 'today') renderToday();
-  else if (UI.tab === 'health') renderHealth();
   else if (UI.tab === 'diary') renderDiary();
   else if (UI.tab === 'foods') renderFoods();
   else if (UI.tab === 'workout') renderWorkout();
